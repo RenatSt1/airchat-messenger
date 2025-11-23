@@ -1,0 +1,549 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>AirChat — prototype</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <script src="/socket.io/socket.io.js"></script>
+  <style>
+    /* ===== Base reset ===== */
+    :root{
+      --bg:#0f1720;
+      --panel:#0b1220;
+      --muted:#9aa6b2;
+      --accent:#3ad1c9;
+      --accent-2:#39a7ff;
+      --card:#0f1a22;
+      --glass: rgba(255,255,255,0.03);
+      --success:#57d88a;
+      --danger:#ff6b6b;
+      --radius:12px;
+      --max-width:1200px;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+      background-color: #e6eef3;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%; margin:0; background:linear-gradient(180deg,#071018 0%, #051424 100%);
+    color:#d9eef2}
+    .app {
+      max-width: var(--max-width);
+      margin: 24px auto;
+      height: calc(100vh - 48px);
+      display: grid;
+      grid-template-columns: 320px 1fr 360px;
+      gap: 18px;
+      padding: 18px;
+    }
+
+    /* ===== Sidebar: Contacts ===== */
+    .sidebar {
+      background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(0,0,0,0.02));
+      border-radius: var(--radius);
+      padding: 16px;
+      display:flex;
+      flex-direction:column;
+      gap:12px;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.5);
+    }
+    .brand {
+      display:flex; gap:10px; align-items:center;
+    }
+    .logo {
+      width:54px; height:54px; border-radius:10px; overflow:hidden;
+      background:linear-gradient(135deg,var(--accent),var(--accent-2));
+      display:flex; align-items:center; justify-content:center;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+      flex: 0 0 54px;
+    }
+    .logo img{width:100%; height:100%; object-fit:cover;
+    display:block}
+    .brand h1{margin:0; font-size:18px; letter-spacing:0.4px}
+    .brand p{margin:0; font-size:12px;
+    color:var(--muted)}
+
+    .search {
+      display:flex; gap:8px; align-items:center; background:var(--glass); padding:8px; border-radius:10px;
+    }
+    .search input{
+      background:transparent; border:0; outline:none; color:#dff3f6; font-size:14px; width:100%;
+    }
+
+    .contacts {
+      overflow:auto; padding:6px; display:flex; flex-direction:column; gap:8px;
+    }
+    .contact {
+      display:flex; gap:10px; align-items:center; padding:8px; border-radius:10px; cursor:pointer;
+    }
+    .contact:hover{background:rgba(255,255,255,0.02)}
+    .avatar {
+      width:46px; height:46px; border-radius:10px; background:#0b1220; display:flex;
+      align-items:center; justify-content:center; color:var(--muted); font-weight:600; font-size:14px;
+      flex:0 0 46px; overflow:hidden;
+    }
+    .cinfo{flex:1}
+    .cinfo b{display:block;
+    font-size:15px}
+    .cmeta{display:flex; justify-content:space-between; gap:8px; align-items:center}
+    .unread{background:var(--danger); color:white; font-weight:700; font-size:12px; padding:6px 8px;
+    border-radius:999px}
+
+    /* ===== Chat panel ===== */
+    .chat {
+      background: linear-gradient(180deg, rgba(255,255,255,0.01), rgba(0,0,0,0.03));
+      border-radius: var(--radius);
+      padding: 12px;
+      display:flex;
+      flex-direction:column;
+      height:100%;
+      box-shadow: 0 6px 14px rgba(0,0,0,0.45);
+    }
+    .chat-top {
+      display:flex; align-items:center; justify-content:space-between; gap:12px; padding-bottom:8px;
+      border-bottom:1px solid rgba(255,255,255,0.02);
+    }
+    .chat-title{display:flex; gap:12px; align-items:center}
+    .chat-title .avatar{width:48px;height:48px}
+    .status{font-size:13px;
+    color:var(--muted)}
+    .chat-body { flex:1; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:12px;
+    background:
+      linear-gradient(180deg, rgba(255,255,255,0.002), rgba(0,0,0,0.02));
+      border-radius:8px; margin-top:12px;
+    }
+    .msg {
+      max-width:70%;
+      padding:12px 14px;
+      border-radius:12px;
+      line-height:1.3;
+      font-size:14px;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.35);
+    }
+    .msg.me { background: linear-gradient(135deg,var(--accent),var(--accent-2)); color:#012226; align-self:flex-end; border-bottom-right-radius:4px;
+    }
+    .msg.them{ background: rgba(255,255,255,0.03); color:#dff3f6; align-self:flex-start; border-bottom-left-radius:4px; }
+
+    .msg .meta{ display:flex; justify-content:space-between; font-size:12px; color:rgba(255,255,255,0.65);
+    margin-top:8px }
+
+    /* attachments and images */
+    .msg img { max-width:100%; border-radius:10px; display:block;
+    margin-top:8px }
+    .composer {
+      display:flex; gap:10px; align-items:center; padding-top:12px;
+    }
+    .composer textarea {
+      flex:1; min-height:44px; max-height:140px; resize:none; border-radius:10px; padding:10px; background:transparent;
+      border:1px solid rgba(255,255,255,0.03); color:#dff3f6;
+      outline:none; font-size:14px;
+    }
+    .btn-send {
+      min-width:56px; height:44px; border-radius:10px;
+      border:none; background:linear-gradient(90deg,var(--accent),var(--accent-2)); color:#012226; font-weight:700; cursor:pointer;
+    }
+    .small {
+      font-size:12px; color:var(--muted);
+    }
+
+    /* ===== Right panel: profile & settings & feed ===== */
+    .right {
+      background: linear-gradient(180deg, rgba(255,255,255,0.01), rgba(0,0,0,0.02));
+      border-radius: var(--radius); padding:16px; display:flex; flex-direction:column; gap:12px;
+    }
+    .card { background:rgba(255,255,255,0.02); padding:12px; border-radius:10px;
+    }
+    .profile {
+      display:flex; gap:12px; align-items:center;
+    }
+    .profile .avatar { width:72px; height:72px; border-radius:14px; font-size:18px; }
+    .actions { display:flex; gap:8px; margin-top:8px;
+    }
+    .muted { color:var(--muted) }
+
+    /* responsive */
+    @media (max-width:1000px){
+      .app{ grid-template-columns: 1fr;
+    padding:12px; height:unset }
+      .chat, .sidebar, .right{ height:auto }
+      #rotate{ display:none }
+    }
+  </style>
+</head>
+<body>
+  <div class="app" role="application" aria-label="AirChat messenger">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand" aria-hidden="true">
+        <div class="logo" title="AirChat logo">
+          <img id="logo-img" src="airchat_logo.png" alt="AirChat logo">
+        </div>
+        <div>
+          <h1>AirChat</h1>
+          <p class="small muted">Связь без границ</p>
+        </div>
+      </div>
+
+      <div class="search" role="search" aria-label="Поиск контактов">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" style="opacity:.85"><path d="M21 21l-4.35-4.35" stroke="#dff3f6" stroke-width="1.6" stroke-linecap="round"/><circle cx="11" cy="11" r="6" stroke="#dff3f6" stroke-width="1.6"/></svg>
+        <input id="contactSearch" placeholder="Поиск" 
+        aria-label="Search contacts">
+      </div>
+
+      <div style="display:flex; gap:8px;
+      align-items:center;">
+        <button id="newChat" class="btn" title="Новый чат">＋</button>
+        <div style="flex:1;
+        font-size:13px; color:var(--muted)">Контакты</div>
+        <button id="toggleTheme" class="btn" title="Переключить тему">🌓</button>
+      </div>
+
+      <div class="contacts" id="contactsList" role="list" aria-label="Список контактов">
+        </div>
+      <div class="small muted">AirChat • локальная демо версия</div>
+    </aside>
+
+    <section class="chat" id="chatPanel" aria-live="polite">
+      <div class="chat-top">
+        <div class="chat-title">
+          <div class="avatar" id="chatAvatar">AC</div>
+          <div>
+            <div id="chatName"><b>Выберите чат</b></div>
+            <div class="status small muted" id="chatStatus">Статус: оффлайн</div>
+          </div>
+        </div>
+        <div style="display:flex;
+        gap:8px; align-items:center">
+          <div class="small muted" id="lastSeen">—</div>
+          <button class="btn" id="btnInfo" title="Информация">i</button>
+        </div>
+      </div>
+
+      <div class="chat-body" id="messages" tabindex="0" aria-label="Сообщения">
+        <div class="small muted" style="margin:auto">Нет сообщения — выберите контакт или начните новый чат</div>
+      </div>
+
+      <div class="composer" role="region" aria-label="Компонент ввода сообщения">
+        <input type="file" id="fileInput" accept="image/*" style="display:none">
+        <button id="attachBtn" class="btn" title="Прикрепить">📎</button>
+        <textarea id="messageInput" placeholder="Напишите сообщение..." aria-label="Message input"></textarea>
+        <button id="sendBtn" class="btn-send" title="Отправить">→</button>
+      </div>
+    </section>
+
+    <aside class="right" id="rightPanel" aria-label="Информация профиля">
+      <div class="card profile" id="meCard">
+        <div class="avatar" id="myAvatar">ME</div>
+        <div>
+          <b id="myName">Ренат</b>
+          <div class="muted small" id="myStatus">AirChat — локальный профиль</div>
+          <div class="actions">
+            <button id="editProfile" class="btn" title="Редактировать">✎</button>
+            <button id="logout" class="btn" title="Выход">⎋</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="recentActivity">
+        <b>Действия</b>
+        <div class="small muted" style="margin-top:8px">Здесь будут быстрые действия: прикрепления, скриншоты, экспорт чатов.</div>
+        <div style="display:flex;
+        gap:8px; margin-top:10px;">
+          <button id="exportChats" class="btn">Экспорт</button>
+          <button id="clearChats" class="btn" title="Очистить все">Очистить</button>
+        </div>
+      </div>
+
+      <div class="card" id="aboutCard">
+        <b>О AirChat</b>
+        <p class="small muted" style="margin-top:8px">AirChat — экспериментальный мессенджер. Это локальная демонстрация интерфейса и простых функций: обмен текстом, отправка изображений, хранение чатов в localStorage.</p>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+  (function(){
+    // ===== Utilities =====
+    const $ = sel => document.querySelector(sel);
+    const qs = sel => Array.from(document.querySelectorAll(sel));
+    
+    // ===== Инициализация Socket.IO =====
+    const socket = io();
+
+    // Demo data (теперь первый контакт — Глобальный чат с сервером)
+    const demoContacts = [
+      {id:'server_1', name:'AirChat Сервер (Global Chat)', bio:'Подключен к серверу', last:'В сети', unread:0, avatarText:'A', online:true},
+      {id:'user_2', name:'Максим (Demo)', bio:'Работает с музыкой', last:'Отправил файл', unread:0, avatarText:'М', online:false},
+      {id:'user_3', name:'Оля (Demo)', bio:'Учится в 9 классе', last:'Увидимся вечером', unread:1, avatarText:'О', online:false},
+    ];
+    
+    // Local state
+    const state = {
+      contacts: [],
+      active: null,
+      messages: {'server_1': []}, // Сообщения для Глобального чата
+      me: {id:'me', name: localStorage.getItem('ac_name') || 'Ренат', avatarText: 'Р'},
+      theme: localStorage.getItem('ac_theme') || 'dark'
+    };
+    
+    // Init: load demo or local
+    function init(){
+      state.contacts = demoContacts;
+      
+      // Загрузка сообщений из localStorage
+      try {
+        const stored = JSON.parse(localStorage.getItem('ac_msgs')||'{}');
+        // Сохраняем старые сообщения только для демо-контактов
+        state.messages = {...stored, 'server_1': state.messages['server_1']}; 
+      } catch(e){ console.warn("Local storage loading error", e); }
+      
+      renderContacts();
+      renderProfile();
+      attachEvents();
+      applyTheme();
+      
+      // 1. Регистрируем пользователя на сервере
+      socket.on('connect', () => {
+          state.me.id = socket.id; // Обновляем ID, который сервер знает
+          socket.emit('register user', { name: state.me.name });
+      });
+
+      // 2. Регистрируем обработчик для входящих сообщений
+      socket.on('chat message', handleIncomingMessage);
+    }
+
+    // ===== Rendering UI =====
+    function renderContacts(filter=''){
+      const list = $('#contactsList');
+      list.innerHTML = '';
+      const contacts = state.contacts.filter(c => c.name.toLowerCase().includes(filter.toLowerCase()) || c.bio.toLowerCase().includes(filter.toLowerCase()));
+      
+      contacts.forEach(c => {
+        const el = document.createElement('div');
+        el.className = 'contact' + (c.id === state.active ? ' active' : '');
+        el.dataset.id = c.id;
+        el.innerHTML = `
+          <div class="avatar" aria-hidden="true">${c.avatarText}</div>
+          <div class="cinfo">
+            <b>${escapeHtml(c.name)}</b>
+            <div class="small muted">${escapeHtml(c.bio)}</div>
+          </div>
+          <div class="cmeta">
+            <div class="small muted">${c.online? 'online':'offline'}</div>
+            ${c.unread? `<div class="unread">${c.unread}</div>` : ''}
+          </div>
+        `;
+        el.addEventListener('click', () => openChat(c.id));
+        list.appendChild(el);
+      });
+      if(contacts.length === 0){
+        list.innerHTML = '<div class="small muted">Контактов не найдено</div>';
+      }
+    }
+
+    function renderProfile(){
+      $('#myName').textContent = state.me.name;
+      $('#myAvatar').textContent = state.me.avatarText;
+    }
+
+    function openChat(id){
+      state.active = id;
+      qs('.contact').forEach(el => el.classList.remove('active'));
+      const activeEl = $(`[data-id="${id}"]`);
+      if(activeEl) activeEl.classList.add('active');
+
+      // mark as read
+      const contact = state.contacts.find(c=>c.id===id);
+      if(contact) contact.unread = 0;
+      renderContacts($('#contactSearch').value || '');
+
+      // update header
+      const contactData = state.contacts.find(c=>c.id===id) || {name:'Global Chat', avatarText:'A', online:true};
+      $('#chatName').innerHTML = `<b>${escapeHtml(contactData.name)}</b>`;
+      $('#chatAvatar').textContent = contactData.avatarText || contactData.name.charAt(0);
+      $('#chatStatus').textContent = contactData.online? 'В сети (Socket.IO)' : 'Не в сети (Demo)';
+
+      // render messages
+      renderMessagesFor(id);
+    }
+
+    function renderMessagesFor(id){
+      const root = $('#messages');
+      root.innerHTML = '';
+      const msgs = state.messages[id] || [];
+      
+      if(msgs.length === 0 && id === 'server_1'){
+        root.innerHTML = `<div class="small muted" style="margin:auto">Это Глобальный чат AirChat. Сообщения приходят через Socket.IO.</div>`;
+        scrollBottom();
+        return;
+      } else if (msgs.length === 0) {
+        root.innerHTML = `<div class="small muted" style="margin:auto">Пустой чат. Напишите сообщение.</div>`;
+        scrollBottom();
+        return;
+      }
+      
+      msgs.forEach(m => {
+        // Проверяем ID отправителя
+        const isMe = m.id === socket.id || m.from === 'me'; 
+        const el = document.createElement('div');
+        el.className = 'msg ' + (isMe ? 'me' : 'them');
+        el.innerHTML = `<div class="text">${escapeHtml(m.text || '')}</div>`;
+        
+        if(m.img){
+          const img = document.createElement('img');
+          img.src = m.img;
+          el.appendChild(img);
+        }
+        
+        const ts = new Date(m.t).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        // Указываем реальное имя
+        const authorName = isMe ? 'Вы' : (m.user || 'Собеседник');
+        meta.innerHTML = `<span class="small muted">${authorName}</span><span class="small muted">${ts}</span>`;
+        el.appendChild(meta);
+        root.appendChild(el);
+      });
+      scrollBottom();
+    }
+
+    // ===== Message functions (Модифицированные) =====
+    function sendMessage(text, imageData=null){
+      // Отправляем сообщение на сервер Socket.IO (теперь отправляем всем, кто подключен)
+      socket.emit('chat message', { text: text||'', img: imageData });
+      $('#messageInput').focus();
+    }
+
+    // Обработка входящих сообщений с сервера
+    function handleIncomingMessage(msg) {
+        // Все сообщения идут в Глобальный чат ('server_1')
+        const id = 'server_1';
+        
+        const messageObject = {
+            from: (msg.id === socket.id) ? 'me' : 'them', 
+            text: msg.text, 
+            t: msg.t, 
+            id: msg.id, // ID отправителя
+            user: msg.user, // Имя отправителя
+            img: msg.img 
+        };
+        
+        // Сохраняем сообщение в локальный state для текущей сессии
+        state.messages[id] = state.messages[id] || [];
+        state.messages[id].push(messageObject);
+        
+        // Если активный чат — Глобальный, рендерим
+        if(state.active === id){
+            renderMessagesFor(id);
+        } else {
+            // Увеличиваем счетчик непрочитанных, если пользователь смотрит другой чат
+            const c = state.contacts.find(x=>x.id===id);
+            if(c) c.unread = (c.unread||0)+1;
+            renderContacts($('#contactSearch').value || '');
+        }
+    }
+    
+    // Функции, связанные с симуляцией ответа и сохранения в localStorage, удалены.
+    function saveMessages(){ 
+        // В этой версии не используется для сохранения чатов
+    } 
+
+    // ===== Attachments & file handling (display preview) =====
+    const fileInput = $('#fileInput');
+    $('#attachBtn').addEventListener('click', ()=> fileInput.click());
+    fileInput.addEventListener('change', async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if(!file) return;
+      const data = await readFileAsDataURL(file);
+      // send image as message
+      sendMessage('', data);
+      fileInput.value = '';
+    });
+
+    // ===== Events & interactions =====
+    function attachEvents(){
+      $('#contactSearch').addEventListener('input', (e)=> renderContacts(e.target.value));
+      
+      $('#sendBtn').addEventListener('click', ()=> {
+        const txt = $('#messageInput').value.trim();
+        if(!txt) return;
+        sendMessage(txt);
+        $('#messageInput').value = '';
+      });
+      
+      $('#messageInput').addEventListener('keydown', (e)=>{
+        if(e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); $('#sendBtn').click(); }
+      });
+      
+      $('#clearChats').addEventListener('click', ()=> {
+        if(confirm('Очистить локальный кэш чатов?')) {
+          state.messages = {'server_1': []}; // Очищаем всё, кроме глобального чата
+          if(state.active) renderMessagesFor(state.active);
+        }
+      });
+      
+      $('#exportChats').addEventListener('click', ()=> {
+        const blob = new Blob([JSON.stringify(state.messages, null, 2)], {type:'application/json'});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'airchat_export_'+Date.now()+'.json';
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+      
+      $('#newChat').addEventListener('click', ()=> {
+        const name = prompt('Имя контакта');
+        if(!name) return;
+        const id = 'u_'+Math.random().toString(36).slice(2,9);
+        const c = {id, name, bio:'Новый контакт', last:'', unread:0, avatarText: name.charAt(0).toUpperCase()};
+        state.contacts.unshift(c);
+        renderContacts($('#contactSearch').value || '');
+        openChat(c.id);
+      });
+      
+      $('#toggleTheme').addEventListener('click', ()=> {
+        state.theme = state.theme === 'dark' ? 'light' : 'dark';
+        localStorage.setItem('ac_theme', state.theme);
+        applyTheme();
+      });
+      
+      window.addEventListener('dragover', e => e.preventDefault());
+      window.addEventListener('drop', e => {
+        e.preventDefault();
+        const f = e.dataTransfer.files && e.dataTransfer.files[0];
+        if(f && f.type.startsWith('image/')) {
+          readFileAsDataURL(f).then(data=>sendMessage('', data));
+        }
+      });
+    }
+
+    // ===== Helpers (Keep original) =====
+    function escapeHtml(s){ return String(s).replace(/[&<>"]/g, c=>({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));}
+    function readFileAsDataURL(file){ return new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(file); });}
+    function scrollBottom(){ const el = $('#messages'); setTimeout(()=> el.scrollTop = el.scrollHeight, 10);}
+
+    // ===== Theme support (Keep original) =====
+    function applyTheme(){
+      if(state.theme === 'light'){
+        document.documentElement.style.setProperty('--bg', '#f7fafc');
+        document.documentElement.style.setProperty('--panel', '#fff');
+        document.body.style.background = '#f6fbff';
+        // subtle modifications
+      } else {
+        document.body.style.background = 'linear-gradient(180deg,#071018 0%, #051424 100%)';
+      }
+    }
+
+    // ===== Logo fallback (Keep original) =====
+    const logoImg = $('#logo-img');
+    logoImg.addEventListener('error', ()=> {
+      logoImg.style.display = 'none';
+    });
+    
+    // ===== Init app =====
+    init();
+    // Auto-open first contact for convenience
+    if(state.contacts.length) openChat(state.contacts[0].id);
+    // Expose for debugging
+    window.AC = { state, sendMessage, openChat, socket };
+  })();
+  </script>
+</body>
+</html>
