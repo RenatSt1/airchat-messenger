@@ -75,6 +75,7 @@
       display:flex; gap:10px; align-items:center; padding:8px; border-radius:10px; cursor:pointer;
     }
     .contact:hover{background:rgba(255,255,255,0.02)}
+    .contact.active{background:rgba(58, 209, 201, 0.14)}
     .avatar {
       width:46px; height:46px; border-radius:10px; background:#0b1220; display:flex;
       align-items:center; justify-content:center; color:var(--muted); font-weight:600; font-size:14px;
@@ -143,6 +144,17 @@
     .small {
       font-size:12px; color:var(--muted);
     }
+    .btn {
+      min-width:38px;
+      height:36px;
+      border-radius:10px;
+      border:1px solid rgba(255,255,255,0.06);
+      background:rgba(255,255,255,0.02);
+      color:#dff3f6;
+      font-weight:600;
+      cursor:pointer;
+    }
+    .btn:hover{background:rgba(255,255,255,0.06)}
 
     /* ===== Right panel: profile & settings & feed ===== */
     .right {
@@ -267,32 +279,29 @@
     // ===== Инициализация Socket.IO =====
     const socket = io();
 
-    // Demo data (теперь первый контакт — Глобальный чат с сервером)
-    const demoContacts = [
-      {id:'server_1', name:'AirChat Сервер (Global Chat)', bio:'Подключен к серверу', last:'В сети', unread:0, avatarText:'A', online:true},
-      {id:'user_2', name:'Максим (Demo)', bio:'Работает с музыкой', last:'Отправил файл', unread:0, avatarText:'М', online:false},
-      {id:'user_3', name:'Оля (Demo)', bio:'Учится в 9 классе', last:'Увидимся вечером', unread:1, avatarText:'О', online:false},
-    ];
+    const GLOBAL_CHAT_ID = 'global';
     
     // Local state
     const state = {
       contacts: [],
-      active: null,
-      messages: {'server_1': []}, // Сообщения для Глобального чата
-      me: {id:'me', name: localStorage.getItem('ac_name') || 'Ренат', avatarText: 'Р'},
-      theme: localStorage.getItem('ac_theme') || 'dark'
+      active: GLOBAL_CHAT_ID,
+      messages: {[GLOBAL_CHAT_ID]: []},
+      unread: {},
+      me: {
+        id: 'me',
+        name: localStorage.getItem('ac_name') || 'Ренат',
+        avatarText: localStorage.getItem('ac_avatar') || 'Р',
+      },
+      theme: localStorage.getItem('ac_theme') || 'dark',
+      users: []
     };
     
     // Init: load demo or local
     function init(){
-      state.contacts = demoContacts;
-      
-      // Загрузка сообщений из localStorage
-      try {
-        const stored = JSON.parse(localStorage.getItem('ac_msgs')||'{}');
-        // Сохраняем старые сообщения только для демо-контактов
-        state.messages = {...stored, 'server_1': state.messages['server_1']}; 
-      } catch(e){ console.warn("Local storage loading error", e); }
+      loadLocalMessages();
+      if (!state.me.avatarText) {
+        state.me.avatarText = getAvatarText(state.me.name);
+      }
       
       renderContacts();
       renderProfile();
@@ -301,20 +310,43 @@
       
       // 1. Регистрируем пользователя на сервере
       socket.on('connect', () => {
-          state.me.id = socket.id; // Обновляем ID, который сервер знает
-          socket.emit('register user', { name: state.me.name });
+        state.me.id = socket.id;
+        socket.emit('register user', { name: state.me.name });
+        updateConnectionStatus(true);
       });
 
-      // 2. Регистрируем обработчик для входящих сообщений
+      socket.on('disconnect', () => {
+        updateConnectionStatus(false);
+      });
+
+      socket.on('chat history', (history) => {
+        const normalized = Array.isArray(history) ? history : [];
+        state.messages[GLOBAL_CHAT_ID] = normalized.map(mapServerMessage);
+        persistMessages();
+        if (state.active === GLOBAL_CHAT_ID) {
+          renderMessagesFor(GLOBAL_CHAT_ID);
+        }
+      });
+
+      socket.on('users update', (users) => {
+        state.users = Array.isArray(users) ? users : [];
+        renderContacts($('#contactSearch').value || '');
+        if (state.active === GLOBAL_CHAT_ID) {
+          updateChatHeader(GLOBAL_CHAT_ID);
+        }
+      });
+
       socket.on('chat message', handleIncomingMessage);
+      socket.on('private message', handlePrivateMessage);
     }
 
     // ===== Rendering UI =====
     function renderContacts(filter=''){
       const list = $('#contactsList');
       list.innerHTML = '';
+      state.contacts = buildContacts();
       const contacts = state.contacts.filter(c => c.name.toLowerCase().includes(filter.toLowerCase()) || c.bio.toLowerCase().includes(filter.toLowerCase()));
-      
+
       contacts.forEach(c => {
         const el = document.createElement('div');
         el.className = 'contact' + (c.id === state.active ? ' active' : '');
@@ -326,8 +358,8 @@
             <div class="small muted">${escapeHtml(c.bio)}</div>
           </div>
           <div class="cmeta">
-            <div class="small muted">${c.online? 'online':'offline'}</div>
-            ${c.unread? `<div class="unread">${c.unread}</div>` : ''}
+            <div class="small muted">${c.online ? 'online' : 'offline'}</div>
+            ${c.unread ? `<div class="unread">${c.unread}</div>` : ''}
           </div>
         `;
         el.addEventListener('click', () => openChat(c.id));
@@ -351,17 +383,28 @@
 
       // mark as read
       const contact = state.contacts.find(c=>c.id===id);
-      if(contact) contact.unread = 0;
+      if(contact) {
+        state.unread[id] = 0;
+        contact.unread = 0;
+      }
       renderContacts($('#contactSearch').value || '');
 
-      // update header
-      const contactData = state.contacts.find(c=>c.id===id) || {name:'Global Chat', avatarText:'A', online:true};
-      $('#chatName').innerHTML = `<b>${escapeHtml(contactData.name)}</b>`;
-      $('#chatAvatar').textContent = contactData.avatarText || contactData.name.charAt(0);
-      $('#chatStatus').textContent = contactData.online? 'В сети (Socket.IO)' : 'Не в сети (Demo)';
-
-      // render messages
+      updateChatHeader(id);
       renderMessagesFor(id);
+    }
+
+    function updateChatHeader(id){
+      const contactData = state.contacts.find(c=>c.id===id) || buildContacts().find(c=>c.id===id);
+      const fallback = {name:'Global Chat', avatarText:'A', online:true};
+      const data = contactData || fallback;
+      $('#chatName').innerHTML = `<b>${escapeHtml(data.name)}</b>`;
+      $('#chatAvatar').textContent = data.avatarText || data.name.charAt(0);
+      if (id === GLOBAL_CHAT_ID) {
+        const onlineCount = Math.max(state.users.length - 1, 0);
+        $('#chatStatus').textContent = `В сети: ${onlineCount}`;
+      } else {
+        $('#chatStatus').textContent = data.online ? 'В сети' : 'Не в сети';
+      }
     }
 
     function renderMessagesFor(id){
@@ -369,7 +412,7 @@
       root.innerHTML = '';
       const msgs = state.messages[id] || [];
       
-      if(msgs.length === 0 && id === 'server_1'){
+      if(msgs.length === 0 && id === GLOBAL_CHAT_ID){
         root.innerHTML = `<div class="small muted" style="margin:auto">Это Глобальный чат AirChat. Сообщения приходят через Socket.IO.</div>`;
         scrollBottom();
         return;
@@ -380,8 +423,7 @@
       }
       
       msgs.forEach(m => {
-        // Проверяем ID отправителя
-        const isMe = m.id === socket.id || m.from === 'me'; 
+        const isMe = isOwnMessage(m);
         const el = document.createElement('div');
         el.className = 'msg ' + (isMe ? 'me' : 'them');
         el.innerHTML = `<div class="text">${escapeHtml(m.text || '')}</div>`;
@@ -404,46 +446,49 @@
       scrollBottom();
     }
 
-    // ===== Message functions (Модифицированные) =====
+    // ===== Message functions =====
     function sendMessage(text, imageData=null){
-      // Отправляем сообщение на сервер Socket.IO (теперь отправляем всем, кто подключен)
-      socket.emit('chat message', { text: text||'', img: imageData });
+      const trimmed = (text || '').trim();
+      if (!trimmed && !imageData) return;
+      if (state.active === GLOBAL_CHAT_ID) {
+        socket.emit('chat message', { text: trimmed, img: imageData });
+      } else {
+        socket.emit('private message', { to: state.active, text: trimmed, img: imageData });
+      }
       $('#messageInput').focus();
     }
 
-    // Обработка входящих сообщений с сервера
     function handleIncomingMessage(msg) {
-        // Все сообщения идут в Глобальный чат ('server_1')
-        const id = 'server_1';
-        
-        const messageObject = {
-            from: (msg.id === socket.id) ? 'me' : 'them', 
-            text: msg.text, 
-            t: msg.t, 
-            id: msg.id, // ID отправителя
-            user: msg.user, // Имя отправителя
-            img: msg.img 
-        };
-        
-        // Сохраняем сообщение в локальный state для текущей сессии
-        state.messages[id] = state.messages[id] || [];
-        state.messages[id].push(messageObject);
-        
-        // Если активный чат — Глобальный, рендерим
-        if(state.active === id){
-            renderMessagesFor(id);
-        } else {
-            // Увеличиваем счетчик непрочитанных, если пользователь смотрит другой чат
-            const c = state.contacts.find(x=>x.id===id);
-            if(c) c.unread = (c.unread||0)+1;
-            renderContacts($('#contactSearch').value || '');
-        }
+      const id = GLOBAL_CHAT_ID;
+      const messageObject = mapServerMessage(msg);
+      state.messages[id] = state.messages[id] || [];
+      state.messages[id].push(messageObject);
+      persistMessages();
+      if(state.active === id){
+        renderMessagesFor(id);
+      } else {
+        state.unread[id] = (state.unread[id] || 0) + 1;
+        renderContacts($('#contactSearch').value || '');
+      }
     }
-    
-    // Функции, связанные с симуляцией ответа и сохранения в localStorage, удалены.
-    function saveMessages(){ 
-        // В этой версии не используется для сохранения чатов
-    } 
+
+    function handlePrivateMessage(msg) {
+      if (!msg) return;
+      const peerId = msg.from === state.me.id ? msg.to : msg.from;
+      const messageObject = {
+        ...msg,
+        t: msg.t || Date.now(),
+      };
+      state.messages[peerId] = state.messages[peerId] || [];
+      state.messages[peerId].push(messageObject);
+      persistMessages();
+      if (state.active === peerId) {
+        renderMessagesFor(peerId);
+      } else {
+        state.unread[peerId] = (state.unread[peerId] || 0) + 1;
+        renderContacts($('#contactSearch').value || '');
+      }
+    }
 
     // ===== Attachments & file handling (display preview) =====
     const fileInput = $('#fileInput');
@@ -474,7 +519,9 @@
       
       $('#clearChats').addEventListener('click', ()=> {
         if(confirm('Очистить локальный кэш чатов?')) {
-          state.messages = {'server_1': []}; // Очищаем всё, кроме глобального чата
+          state.messages = {[GLOBAL_CHAT_ID]: []};
+          state.unread = {};
+          persistMessages();
           if(state.active) renderMessagesFor(state.active);
         }
       });
@@ -489,19 +536,33 @@
       });
       
       $('#newChat').addEventListener('click', ()=> {
-        const name = prompt('Имя контакта');
+        const name = prompt('Имя пользователя для личного чата');
         if(!name) return;
-        const id = 'u_'+Math.random().toString(36).slice(2,9);
-        const c = {id, name, bio:'Новый контакт', last:'', unread:0, avatarText: name.charAt(0).toUpperCase()};
-        state.contacts.unshift(c);
-        renderContacts($('#contactSearch').value || '');
-        openChat(c.id);
+        const user = state.users.find(u => u.name.toLowerCase() === name.toLowerCase());
+        if (!user) {
+          alert('Пользователь не найден. Убедитесь, что он онлайн.');
+          return;
+        }
+        openChat(user.id);
       });
       
       $('#toggleTheme').addEventListener('click', ()=> {
         state.theme = state.theme === 'dark' ? 'light' : 'dark';
         localStorage.setItem('ac_theme', state.theme);
         applyTheme();
+      });
+
+      $('#editProfile').addEventListener('click', () => {
+        const name = prompt('Ваше имя', state.me.name);
+        if (!name) return;
+        updateProfileName(name);
+      });
+
+      $('#logout').addEventListener('click', () => {
+        if (!confirm('Сбросить локальный профиль?')) return;
+        localStorage.removeItem('ac_name');
+        localStorage.removeItem('ac_avatar');
+        location.reload();
       });
       
       window.addEventListener('dragover', e => e.preventDefault());
@@ -512,6 +573,93 @@
           readFileAsDataURL(f).then(data=>sendMessage('', data));
         }
       });
+    }
+
+    function buildContacts(){
+      const contacts = [
+        {
+          id: GLOBAL_CHAT_ID,
+          name: 'AirChat Сервер (Global Chat)',
+          bio: 'Общий чат для всех пользователей',
+          last: '',
+          unread: state.unread[GLOBAL_CHAT_ID] || 0,
+          avatarText: 'A',
+          online: true,
+        }
+      ];
+
+      state.users.forEach(user => {
+        if (user.id === state.me.id) return;
+        contacts.push({
+          id: user.id,
+          name: user.name,
+          bio: 'Личный чат',
+          last: '',
+          unread: state.unread[user.id] || 0,
+          avatarText: getAvatarText(user.name),
+          online: true,
+        });
+      });
+      return contacts;
+    }
+
+    function loadLocalMessages(){
+      try {
+        const stored = JSON.parse(localStorage.getItem('ac_msgs') || '{}');
+        if (stored && typeof stored === 'object') {
+          state.messages = {
+            ...stored,
+            [GLOBAL_CHAT_ID]: state.messages[GLOBAL_CHAT_ID] || [],
+          };
+        }
+      } catch (e) {
+        console.warn('Local storage loading error', e);
+      }
+    }
+
+    function persistMessages(){
+      try {
+        localStorage.setItem('ac_msgs', JSON.stringify(state.messages));
+      } catch (e) {
+        console.warn('Local storage save error', e);
+      }
+    }
+
+    function mapServerMessage(msg){
+      return {
+        id: msg?.id || msg?.from,
+        user: msg?.user || 'Гость',
+        text: msg?.text || '',
+        img: msg?.img || null,
+        t: msg?.t || Date.now(),
+      };
+    }
+
+    function isOwnMessage(m){
+      return m?.from === state.me.id || m?.id === state.me.id;
+    }
+
+    function updateProfileName(name){
+      const trimmed = String(name || '').trim();
+      if (!trimmed) return;
+      state.me.name = trimmed.slice(0, 32);
+      state.me.avatarText = getAvatarText(state.me.name);
+      localStorage.setItem('ac_name', state.me.name);
+      localStorage.setItem('ac_avatar', state.me.avatarText);
+      renderProfile();
+      socket.emit('register user', { name: state.me.name });
+      renderContacts($('#contactSearch').value || '');
+    }
+
+    function getAvatarText(name){
+      const trimmed = String(name || '').trim();
+      if (!trimmed) return 'A';
+      return trimmed.split(' ').map(part => part[0]).slice(0,2).join('').toUpperCase();
+    }
+
+    function updateConnectionStatus(isOnline){
+      const status = isOnline ? 'Подключено к серверу' : 'Соединение потеряно';
+      $('#lastSeen').textContent = status;
     }
 
     // ===== Helpers (Keep original) =====
@@ -540,7 +688,7 @@
     // ===== Init app =====
     init();
     // Auto-open first contact for convenience
-    if(state.contacts.length) openChat(state.contacts[0].id);
+    openChat(GLOBAL_CHAT_ID);
     // Expose for debugging
     window.AC = { state, sendMessage, openChat, socket };
   })();
